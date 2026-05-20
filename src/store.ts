@@ -36,11 +36,16 @@ export class StateStore {
     return path.join(this.config.stateDir, "contexts");
   }
 
+  private get processedDir(): string {
+    return path.join(this.config.stateDir, "processed");
+  }
+
   async ensure(): Promise<void> {
     await mkdir(this.config.stateDir, { recursive: true, mode: 0o700 });
     await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
     await mkdir(this.messagesDir, { recursive: true, mode: 0o700 });
     await mkdir(this.contextsDir, { recursive: true, mode: 0o700 });
+    await mkdir(this.processedDir, { recursive: true, mode: 0o700 });
     await chmod(this.config.stateDir, 0o700).catch(() => undefined);
   }
 
@@ -255,6 +260,44 @@ export class StateStore {
 
       throw error;
     }
+  }
+
+  async readProcessedMessageIds(accountId: string): Promise<Set<string>> {
+    try {
+      const text = await readFile(path.join(this.processedDir, `${accountId}.json`), "utf8");
+      const parsed = JSON.parse(text) as unknown;
+      if (!Array.isArray(parsed)) {
+        return new Set();
+      }
+
+      return new Set(parsed.filter((value): value is string => typeof value === "string"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return new Set();
+      }
+
+      throw error;
+    }
+  }
+
+  async rememberProcessedMessageIds(
+    accountId: string,
+    ids: Iterable<string>,
+    maxEntries = 2_000
+  ): Promise<void> {
+    await this.ensure();
+    const existing = await this.readProcessedMessageIds(accountId);
+    for (const id of ids) {
+      existing.delete(id);
+      existing.add(id);
+    }
+
+    const retained = [...existing].slice(-maxEntries);
+    await writeFile(
+      path.join(this.processedDir, `${accountId}.json`),
+      `${JSON.stringify(retained, null, 2)}\n`,
+      { mode: 0o600 }
+    );
   }
 }
 

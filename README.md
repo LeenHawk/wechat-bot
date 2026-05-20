@@ -18,6 +18,55 @@ npm run build
 npm run smoke:mcp
 ```
 
+## Background Agent
+
+`wechat-agentd` is the long-running worker. It reuses the same local login
+state as the MCP server, polls WeChat every 15 seconds by default, treats normal
+WeChat messages as agent tasks, and replies through the cached OpenClaw
+`context_token`.
+
+```bash
+npm run build
+WECHAT_BOT_STATE_DIR=.wechat-state npm run agentd
+```
+
+To make normal WeChat messages run Codex CLI:
+
+```bash
+WECHAT_BOT_STATE_DIR=.wechat-state \
+WECHAT_AGENT_GOAL_COMMAND='node ./scripts/wechat-codex-handler.mjs' \
+WECHAT_AGENT_CODEX_CWD=/path/to/your/project \
+npm run agentd
+```
+
+Useful environment variables:
+
+- `WECHAT_AGENT_POLL_INTERVAL_MS`: poll cadence, default `15000`.
+- `WECHAT_AGENT_POLL_TIMEOUT_MS`: getupdates long-poll timeout, default equals the interval.
+- `WECHAT_AGENT_ACCOUNT_ID`: optional account id; defaults to the saved default account.
+- `WECHAT_AGENT_ONCE=1`: poll and process once, useful for tests.
+- `WECHAT_AGENT_CHAT_MODE=0`: disable normal-message task handling and require slash commands.
+- `WECHAT_AGENT_GOAL_COMMAND`: shell command used by `/goal <text>`.
+- `WECHAT_AGENT_GOAL_CWD`: working directory for `WECHAT_AGENT_GOAL_COMMAND`.
+- `WECHAT_AGENT_CODEX_CWD`: working directory used by the bundled Codex handler.
+
+Built-in slash commands:
+
+- `/ping`
+- `/help`
+- `/status`
+- `/goal <text>`
+
+Normal messages and `/goal` both run `WECHAT_AGENT_GOAL_COMMAND` when it is set.
+The command receives these environment variables:
+
+- `WECHAT_GOAL_TEXT`
+- `WECHAT_MESSAGE_ID`
+- `WECHAT_ACCOUNT_ID`
+- `WECHAT_PEER_ID`
+- `WECHAT_SENDER_ID`
+- `WECHAT_CONTEXT_TOKEN`
+
 ## Tools
 
 - `wechat_status`

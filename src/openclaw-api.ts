@@ -351,7 +351,7 @@ export async function pollMessages(
   options: PollMessagesOptions
 ): Promise<PollMessagesResult> {
   const account = await store.getAccount(options.accountId);
-  const response = await apiRequest<GetUpdatesResponse>({
+  const response: GetUpdatesResponse = await apiRequest<GetUpdatesResponse>({
     config,
     account,
     baseUrl: account.baseUrl,
@@ -361,6 +361,16 @@ export async function pollMessages(
       base_info: baseInfo(config)
     },
     timeoutMs: options.timeoutMs + 2_000
+  }).catch((error) => {
+    if (error instanceof Error && error.message === "WeChat API request timed out") {
+      return {
+        ret: 0,
+        msgs: [],
+        get_updates_buf: account.cursor
+      } satisfies GetUpdatesResponse;
+    }
+
+    throw error;
   });
 
   const messages = collectUpdates(response)
@@ -478,6 +488,40 @@ export async function sendTyping(
       ilink_user_id: options.to,
       typing_ticket: configResponse.typing_ticket,
       status: options.typing ? 1 : 2,
+      base_info: baseInfo(config)
+    }
+  });
+}
+
+export async function notifyStart(
+  store: StateStore,
+  config: RuntimeConfig,
+  accountId?: string
+): Promise<unknown> {
+  const account = await store.getAccount(accountId);
+  return apiRequest<unknown>({
+    config,
+    account,
+    baseUrl: account.baseUrl,
+    endpoint: botEndpoint(account.baseUrl, "msg/notifystart"),
+    body: {
+      base_info: baseInfo(config)
+    }
+  });
+}
+
+export async function notifyStop(
+  store: StateStore,
+  config: RuntimeConfig,
+  accountId?: string
+): Promise<unknown> {
+  const account = await store.getAccount(accountId);
+  return apiRequest<unknown>({
+    config,
+    account,
+    baseUrl: account.baseUrl,
+    endpoint: botEndpoint(account.baseUrl, "msg/notifystop"),
+    body: {
       base_info: baseInfo(config)
     }
   });

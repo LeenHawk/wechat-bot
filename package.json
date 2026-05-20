@@ -5,9 +5,12 @@
   "type": "module",
   "private": true,
   "bin": {
+    "wechat-agentd": "./dist/agentd.js",
     "wechat-mcp": "./dist/mcp-server.js"
   },
   "scripts": {
+    "agentd": "node ./dist/agentd.js",
+    "agentd:once": "WECHAT_AGENT_ONCE=1 node ./dist/agentd.js",
     "build": "tsc -p tsconfig.json",
     "mcp": "node ./dist/mcp-server.js",
     "smoke:mcp": "node ./scripts/mcp-smoke-input.mjs | WECHAT_BOT_STATE_DIR=/tmp/wechat-bot-mcp-smoke-state node ./dist/mcp-server.js | node ./scripts/mcp-smoke-verify.mjs"
