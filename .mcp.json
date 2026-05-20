@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "wechat": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["./dist/mcp-server.js"],
+      "env": {
+        "WECHAT_BOT_STATE_DIR": ".wechat-state"
+      }
+    }
+  }
+}

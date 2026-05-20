@@ -1,0 +1,26 @@
+{
+  "name": "codex-wechat",
+  "version": "0.1.0",
+  "description": "WeChat MCP tools for Codex and Claude Code.",
+  "author": {
+    "name": "linhuan"
+  },
+  "license": "MIT",
+  "keywords": ["wechat", "mcp", "codex", "claude-code", "openclaw"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "WeChat",
+    "shortDescription": "Read and reply to WeChat through MCP tools.",
+    "longDescription": "Provides local MCP tools for QR login, account selection, message polling, recent-message cache, text replies, and typing indicators using the OpenClaw WeChat protocol.",
+    "developerName": "linhuan",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "Check my recent WeChat messages.",
+      "Reply to this WeChat conversation.",
+      "Start WeChat QR login."
+    ],
+    "brandColor": "#07C160"
+  }
+}

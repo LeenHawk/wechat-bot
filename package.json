@@ -1,0 +1,25 @@
+{
+  "name": "wechat-bot",
+  "version": "0.1.0",
+  "description": "TypeScript MCP server and plugins for WeChat interaction from Codex and Claude Code.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "wechat-mcp": "./dist/mcp-server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "mcp": "node ./dist/mcp-server.js",
+    "smoke:mcp": "node ./scripts/mcp-smoke-input.mjs | WECHAT_BOT_STATE_DIR=/tmp/wechat-bot-mcp-smoke-state node ./dist/mcp-server.js | node ./scripts/mcp-smoke-verify.mjs"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.29",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
