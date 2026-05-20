@@ -23,7 +23,8 @@ npm run smoke:mcp
 `wechat-agentd` is the long-running worker. It reuses the same local login
 state as the MCP server, polls WeChat every 15 seconds by default, treats normal
 WeChat messages as agent tasks, and replies through the cached OpenClaw
-`context_token`.
+`context_token`. Tasks run in the background, so the daemon can keep polling
+while Codex is still working.
 
 ```bash
 npm run build
@@ -55,17 +56,30 @@ Built-in slash commands:
 - `/ping`
 - `/help`
 - `/status`
+- `/progress` or `进度`
+- `/progress <runId>` or `进度 <runId>`
+- `/runs`
+- `/run <runId>`
 - `/goal <text>`
 
 Normal messages and `/goal` both run `WECHAT_AGENT_GOAL_COMMAND` when it is set.
+The start reply includes a `runId`; send `进度` for the latest task or
+`进度 <runId>` for a specific task while it is running.
 The command receives these environment variables:
 
 - `WECHAT_GOAL_TEXT`
+- `WECHAT_RUN_ID`
 - `WECHAT_MESSAGE_ID`
 - `WECHAT_ACCOUNT_ID`
 - `WECHAT_PEER_ID`
 - `WECHAT_SENDER_ID`
 - `WECHAT_CONTEXT_TOKEN`
+
+The bundled Codex handler writes run status under `.wechat-state/runs/`:
+
+- `latest.json`: latest task summary.
+- `<runId>.json`: per-task summary.
+- `<runId>.jsonl`: raw `codex exec --json` event stream.
 
 ## Tools
 

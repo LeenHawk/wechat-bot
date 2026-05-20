@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-import { exec } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { loadConfig, type RuntimeConfig } from "./config.js";
 import { pollMessages, sendText, notifyStart, notifyStop } from "./openclaw-api.js";
 import { StateStore } from "./store.js";
 import type { CachedMessage } from "./types.js";
-
-const execAsync = promisify(exec);
 
 interface AgentOptions {
   readonly accountId?: string;
@@ -24,6 +23,11 @@ interface AgentOptions {
 interface Command {
   readonly name: string;
   readonly args: string;
+}
+
+interface StartedGoal {
+  readonly runId: string;
+  readonly pid?: number;
 }
 
 function readPositiveInt(value: string | undefined, fallback: number): number {
@@ -91,6 +95,21 @@ function commandForMessage(message: CachedMessage, options: AgentOptions): Comma
   }
 
   const text = message.text?.trim();
+  if (text === "进度" || text === "状态") {
+    return {
+      name: "progress",
+      args: ""
+    };
+  }
+
+  const progressMatch = /^(?:进度|状态)\s+(.+)$/.exec(text ?? "");
+  if (progressMatch) {
+    return {
+      name: "progress",
+      args: progressMatch[1].trim()
+    };
+  }
+
   if (!options.chatMode || !text) {
     return undefined;
   }
@@ -107,6 +126,101 @@ function truncateForWechat(text: string, maxLength = 3_500): string {
   }
 
   return `${text.slice(0, maxLength)}\n...[truncated ${text.length - maxLength} chars]`;
+}
+
+function runsDir(config: RuntimeConfig): string {
+  return path.join(config.stateDir, "runs");
+}
+
+function safeRunId(input: string): string {
+  return input.replace(/[^A-Za-z0-9_.:-]/g, "_");
+}
+
+function runIdForMessage(message: CachedMessage): string {
+  return safeRunId(message.messageId || `${Date.now()}`);
+}
+
+async function readRunState(config: RuntimeConfig, runId?: string): Promise<Record<string, unknown> | undefined> {
+  const filePath = runId
+    ? path.join(runsDir(config), `${safeRunId(runId)}.json`)
+    : path.join(runsDir(config), "latest.json");
+
+  try {
+    return JSON.parse(await readFile(filePath, "utf8")) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeRunState(
+  config: RuntimeConfig,
+  runId: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  await mkdir(runsDir(config), { recursive: true, mode: 0o700 });
+  const existing = (await readRunState(config, runId)) ?? {};
+  const next = {
+    ...existing,
+    runId,
+    ...patch,
+    updatedAt: new Date().toISOString()
+  };
+  const serialized = `${JSON.stringify(next, null, 2)}\n`;
+  await writeFile(path.join(runsDir(config), `${safeRunId(runId)}.json`), serialized, {
+    mode: 0o600
+  });
+  await writeFile(path.join(runsDir(config), "latest.json"), serialized, { mode: 0o600 });
+}
+
+async function appendRunEvent(
+  config: RuntimeConfig,
+  runId: string,
+  event: Record<string, unknown>
+): Promise<void> {
+  await mkdir(runsDir(config), { recursive: true, mode: 0o700 });
+  await appendFile(path.join(runsDir(config), `${safeRunId(runId)}.jsonl`), `${JSON.stringify(event)}\n`, {
+    mode: 0o600
+  });
+}
+
+async function listRunStates(config: RuntimeConfig, limit = 5): Promise<Record<string, unknown>[]> {
+  try {
+    const entries = await readdir(runsDir(config), { withFileTypes: true });
+    const files = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && entry.name !== "latest.json")
+      .map((entry) => entry.name)
+      .sort()
+      .slice(-limit);
+    const states = await Promise.all(
+      files.map((file) =>
+        readFile(path.join(runsDir(config), file), "utf8")
+          .then((text) => JSON.parse(text) as Record<string, unknown>)
+          .catch(() => undefined)
+      )
+    );
+    return states.filter((state): state is Record<string, unknown> => state !== undefined);
+  } catch {
+    return [];
+  }
+}
+
+function formatRunState(state: Record<string, unknown>): string {
+  const lines = [
+    `runId: ${String(state.runId ?? "unknown")}`,
+    `status: ${String(state.status ?? "unknown")}`,
+    `updatedAt: ${String(state.updatedAt ?? "unknown")}`,
+    `pid: ${String(state.pid ?? "")}`,
+    `eventCount: ${String(state.eventCount ?? 0)}`,
+    `lastEvent: ${String(state.lastEvent ?? "")}`,
+    `goal: ${String(state.goalText ?? "")}`
+  ].filter((line) => !line.endsWith(": "));
+
+  const finalText = typeof state.finalText === "string" ? state.finalText.trim() : "";
+  if (finalText) {
+    lines.push("", "final:", finalText.slice(0, 1_500));
+  }
+
+  return lines.join("\n");
 }
 
 async function reply(
@@ -128,28 +242,147 @@ async function reply(
   });
 }
 
-async function runGoalCommand(
-  command: string,
-  args: string,
-  message: CachedMessage,
-  options: AgentOptions
-): Promise<string> {
-  const { stdout, stderr } = await execAsync(command, {
+async function startGoalCommand(params: {
+  readonly store: StateStore;
+  readonly config: RuntimeConfig;
+  readonly command: string;
+  readonly args: string;
+  readonly message: CachedMessage;
+  readonly options: AgentOptions;
+}): Promise<StartedGoal> {
+  const { store, config, command, args, message, options } = params;
+  const runId = runIdForMessage(message);
+  let stateQueue: Promise<void> = Promise.resolve();
+  const queueState = (patch: Record<string, unknown>): Promise<void> => {
+    stateQueue = stateQueue
+      .catch((error) => {
+        log(`run=${runId} state write failed: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .then(() => writeRunState(config, runId, patch));
+    return stateQueue;
+  };
+  const startedAt = new Date().toISOString();
+  await queueState({
+    status: "queued",
+    goalText: args,
     cwd: options.goalCwd,
-    timeout: options.goalTimeoutMs,
+    accountId: message.accountId,
+    peerId: message.peerId ?? "",
+    senderId: message.senderId ?? "",
+    messageId: message.messageId,
+    startedAt,
+    lastEvent: "queued"
+  });
+
+  const child = spawn(command, {
+    cwd: options.goalCwd,
+    shell: true,
     env: {
       ...process.env,
+      WECHAT_RUN_ID: runId,
       WECHAT_GOAL_TEXT: args,
       WECHAT_MESSAGE_ID: message.messageId,
       WECHAT_ACCOUNT_ID: message.accountId,
       WECHAT_PEER_ID: message.peerId ?? "",
       WECHAT_SENDER_ID: message.senderId ?? "",
       WECHAT_CONTEXT_TOKEN: message.contextToken ?? ""
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+
+  let stdout = "";
+  let stderr = "";
+  await queueState({
+    status: "running",
+    pid: child.pid,
+    lastEvent: "command started"
+  });
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGTERM");
+    void queueState({
+      status: "timeout",
+      lastEvent: `timeout after ${options.goalTimeoutMs}ms`
+    });
+  }, options.goalTimeoutMs);
+  timeout.unref();
+
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+    const text = chunk.trim();
+    void appendRunEvent(config, runId, { type: "handler.stdout", text, at: new Date().toISOString() });
+    if (text) {
+      void queueState({
+        status: "running",
+        lastEvent: `stdout: ${text.slice(0, 180)}`
+      });
     }
   });
 
-  const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
-  return output || "done";
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+    const text = chunk.trim();
+    void appendRunEvent(config, runId, { type: "handler.stderr", text, at: new Date().toISOString() });
+    if (text) {
+      void queueState({
+        status: "running",
+        lastEvent: `stderr: ${text.slice(0, 180)}`
+      });
+    }
+  });
+
+  child.on("error", (error) => {
+    const finalText = `任务启动失败: ${error instanceof Error ? error.message : String(error)}`;
+    void (async () => {
+      await queueState({
+        status: "failed",
+        finalText,
+        finishedAt: new Date().toISOString(),
+        lastEvent: finalText
+      }).catch((writeError) => {
+        log(`run=${runId} failed to write spawn error: ${writeError instanceof Error ? writeError.message : String(writeError)}`);
+      });
+      await reply(store, config, message, finalText).catch((replyError) => {
+        log(`failed to send spawn error reply: ${replyError instanceof Error ? replyError.message : String(replyError)}`);
+      });
+    })();
+  });
+
+  child.on("close", (code, signal) => {
+    void (async () => {
+      clearTimeout(timeout);
+      const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+      const success = code === 0 && !timedOut;
+      const status = timedOut ? "timeout" : success ? "completed" : "failed";
+      const finalText =
+        output ||
+        (timedOut
+          ? `任务执行超时，已停止。runId: ${runId}`
+          : success
+            ? "完成。"
+            : `任务执行失败，退出码 ${code ?? "unknown"}`);
+      await queueState({
+        status,
+        exitCode: code,
+        signal,
+        finalText,
+        finishedAt: new Date().toISOString(),
+        lastEvent: success ? "completed" : `${status}: ${code ?? signal ?? "unknown"}`
+      }).catch((writeError) => {
+        log(`run=${runId} failed to write final state: ${writeError instanceof Error ? writeError.message : String(writeError)}`);
+      });
+      await reply(store, config, message, truncateForWechat(finalText)).catch((replyError) => {
+        log(`failed to send goal reply: ${replyError instanceof Error ? replyError.message : String(replyError)}`);
+      });
+    })();
+  });
+
+  return { runId, pid: child.pid };
 }
 
 async function handleCommand(params: {
@@ -176,6 +409,10 @@ async function handleCommand(params: {
           "直接发消息会按任务交给 agent 处理。",
           "/ping - 测试 agentd 是否在线",
           "/status - 查看当前账号和消息信息",
+          "/progress 或 进度 - 查看最近任务进度",
+          "/progress <runId> 或 进度 <runId> - 查看指定任务进度",
+          "/runs - 查看最近任务",
+          "/run <runId> - 查看指定任务",
           "/goal <目标> - 显式交给 WECHAT_AGENT_GOAL_COMMAND 处理"
         ].join("\n")
       );
@@ -196,6 +433,50 @@ async function handleCommand(params: {
       );
       return;
 
+    case "progress": {
+      const state = await readRunState(config, command.args || undefined);
+      await reply(
+        store,
+        config,
+        message,
+        state ? formatRunState(state) : "还没有任务进度。"
+      );
+      return;
+    }
+
+    case "runs": {
+      const states = await listRunStates(config, 5);
+      await reply(
+        store,
+        config,
+        message,
+        states.length === 0
+          ? "还没有任务记录。"
+          : states
+              .map((state) =>
+                [
+                  `${String(state.runId ?? "unknown")}`,
+                  `status=${String(state.status ?? "unknown")}`,
+                  `updated=${String(state.updatedAt ?? "unknown")}`,
+                  `goal=${String(state.goalText ?? "").slice(0, 80)}`
+                ].join("\n")
+              )
+              .join("\n\n")
+      );
+      return;
+    }
+
+    case "run": {
+      const state = await readRunState(config, command.args);
+      await reply(
+        store,
+        config,
+        message,
+        state ? formatRunState(state) : `没有找到 run: ${command.args || "latest"}`
+      );
+      return;
+    }
+
     case "goal": {
       if (!command.args) {
         await reply(store, config, message, "用法: /goal <目标>");
@@ -215,9 +496,24 @@ async function handleCommand(params: {
         return;
       }
 
-      await reply(store, config, message, `收到，开始处理: ${command.args}`);
-      const output = await runGoalCommand(options.goalCommand, command.args, message, options);
-      await reply(store, config, message, truncateForWechat(output));
+      const started = await startGoalCommand({
+        store,
+        config,
+        command: options.goalCommand,
+        args: command.args,
+        message,
+        options
+      });
+      await reply(
+        store,
+        config,
+        message,
+        [
+          `收到，开始处理: ${command.args}`,
+          `runId: ${started.runId}`,
+          "发送 进度 查看最新状态。"
+        ].join("\n")
+      );
       return;
     }
 
